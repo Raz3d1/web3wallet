@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EIP-7702 授权环境核对</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #233344; background: #f4f7f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 42rem; margin-inline: auto; padding: 1.5rem 1rem; }
+    a { color: #1558ac; }
+    h1 { margin: .65rem 0 1rem; font-size: 1.4rem; }
+    dl { margin: 1rem 0; border-top: 1px solid #cdd7db; }
+    dl div { display: grid; grid-template-columns: minmax(6rem, 25%) minmax(0, 1fr); gap: .75rem; padding: .6rem 0; border-bottom: 1px solid #cdd7db; }
+    dt { color: #425364; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    button { font: inherit; color: white; background: #185abc; border: 0; border-radius: 6px; padding: .55rem .85rem; cursor: pointer; }
+    button:disabled { opacity: .65; cursor: default; }
+    :focus-visible { outline: 2px solid #185abc; outline-offset: 3px; }
+    #status { min-height: 1.5em; overflow-wrap: anywhere; }
+    #status[data-state="ok"] { color: #166345; }
+    #status[data-state="error"] { color: #a13a21; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><a href="./fuzz.html">返回 Fuzz</a></nav>
+    <h1>EIP-7702 授权环境核对</h1>
+    <button id="check" type="button">连接并核对钱包</button>
+    <dl>
+      <div><dt>钱包链 ID</dt><dd id="chain">未读取</dd></div>
+      <div><dt>钱包账户</dt><dd id="account">未读取</dd></div>
+      <div><dt>账户 nonce</dt><dd id="nonce">未读取</dd></div>
+      <div><dt>独立授权签名</dt><dd>未测试</dd></div>
+    </dl>
+    <p id="status" role="status">待核对私链 77023137 与 Anvil 测试账户 0xf39F…2266。</p>
+  </main>
+  <script>
+    const expectedChain = 77023137n;
+    const expectedAccount = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
+    const expectedNonce = 0n;
+    const field = id => document.getElementById(id);
+    const button = field('check');
+    const status = field('status');
+    let activeProvider;
+    let contextChanged = false;
+
+    function show(message, state) {
+      status.textContent = message;
+      status.dataset.state = state;
+    }
+
+    function clear() {
+      for (const id of ['chain', 'account', 'nonce']) field(id).textContent = '未读取';
+    }
+
+    function markChanged() {
+      contextChanged = true;
+      clear();
+      show('钱包账户或网络已切换，请重新核对。', 'idle');
+    }
+
+    function quantity(value) {
+      if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) {
+        throw new Error('钱包返回了无效的十六进制数量。');
+      }
+      return BigInt(value);
+    }
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      clear();
+      show('正在读取钱包状态…', 'idle');
+      try {
+        const provider = window.ethereum;
+        if (typeof provider?.request !== 'function') {
+          throw new Error('未检测到钱包 Provider，请在 MetaMask 内置浏览器中打开。');
+        }
+        let accounts = await provider.request({ method: 'eth_accounts' });
+        if (!Array.isArray(accounts) || !accounts.length) {
+          accounts = await provider.request({ method: 'eth_requestAccounts' });
+        }
+        if (activeProvider !== provider) {
+          for (const event of ['chainChanged', 'accountsChanged']) {
+            activeProvider?.removeListener?.(event, markChanged);
+            provider.on?.(event, markChanged);
+          }
+          activeProvider = provider;
+        }
+        contextChanged = false;
+        const rawChain = await provider.request({ method: 'eth_chainId' });
+        const chain = quantity(rawChain);
+        const account = Array.isArray(accounts) ? accounts[0] : undefined;
+        if (contextChanged) return;
+        field('chain').textContent = `${chain} (${rawChain})`;
+        field('account').textContent = typeof account === 'string' ? account : '未授权';
+        if (chain !== expectedChain || account?.toLowerCase() !== expectedAccount) {
+          show('钱包上下文不匹配。请切到私链 77023137 和测试账户 0xf39F…2266。', 'error');
+          return;
+        }
+        const nonce = quantity(await provider.request({
+          method: 'eth_getTransactionCount', params: [account, 'latest'],
+        }));
+        if (contextChanged) return;
+        field('nonce').textContent = nonce.toString();
+        if (nonce !== expectedNonce) {
+          show('账户 nonce 已变化，现有自付 Gas 样本需要重新核对。', 'error');
+          return;
+        }
+        show('钱包链、账户和 nonce 与当前测试样本匹配。', 'ok');
+      } catch (error) {
+        const message = error?.message || String(error);
+        show(Number.isInteger(error?.code) ? `${error.code} ${message}` : message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
